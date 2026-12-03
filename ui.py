@@ -6,6 +6,8 @@ Streamlit re-runs this whole file on every click. Anything that must survive a c
 is kept in st.session_state (S below). Nothing leaves this computer.
 """
 import os
+import time
+from contextlib import contextmanager
 
 import pandas as pd
 import streamlit as st
@@ -30,6 +32,7 @@ DEFAULTS = {
     "key_pages": [], "key_draft": None, "key_ver": 0,     # answer key being scanned / edited
     "stu_pages": [], "stu": None, "stu_ver": 0,           # current student paper
     "upload_ver": 0, "flash": [],
+    "live_view": False, "read_think": config.READ_THINK, "ai_log": [],
 }
 for _k, _v in DEFAULTS.items():
     if _k not in S:
@@ -84,6 +87,80 @@ def open_exam(name):
     S.stu_ver += 1
     S.exam = exam.name
     go("Check papers" if exam.key else "Answer key")
+
+
+# ---------------------------------------------------------------- AI live output
+
+@contextmanager
+def ai_watch():
+    """Wrap AI calls with this. If 'Show AI live output' is on, a box shows what the model
+    writes (its thinking and its answer) while it works. The full text is kept in S.ai_log."""
+    calls = []
+    S.ai_log = calls
+    if not S.live_view:
+        with ai.live_output(lambda event, text: _log(calls, event, text)):
+            yield
+        return
+
+    with st.container(border=True):
+        st.caption("🧠 AI live output")
+        area = st.empty()
+    last = [0.0]
+
+    def render(force=False):
+        now = time.monotonic()
+        if not force and now - last[0] < 0.3:      # redraw at most ~3 times a second
+            return
+        last[0] = now
+        with area.container():
+            for c in calls:
+                words = len((c["thinking"] + " " + c["content"]).split())
+                secs = int((c["end"] or now) - c["start"])
+                st.markdown(f"**{c['label']}** · {secs} s · {words} words")
+                if not c["thinking"] and not c["content"]:
+                    st.caption("Waiting for the first words... the model may be loading or looking at the "
+                               "image. On a slow PC this can take a minute or more.")
+                if c["thinking"]:
+                    st.caption("Thinking:")
+                    st.code(_tail(c["thinking"]), language=None, wrap_lines=True)
+                if c["content"]:
+                    st.caption("Answer:")
+                    st.code(_tail(c["content"]), language="json", wrap_lines=True)
+
+    def handler(event, text):
+        _log(calls, event, text)
+        render(force=event == "start")
+
+    with ai.live_output(handler):
+        yield
+    render(force=True)
+
+
+def _log(calls, event, text):
+    now = time.monotonic()
+    if event == "start":
+        if calls:
+            calls[-1]["end"] = calls[-1]["end"] or now
+        calls.append({"label": text, "thinking": "", "content": "", "start": now, "end": None})
+    elif calls:
+        calls[-1][event] += text
+
+
+def _tail(text, n=2500):
+    return text if len(text) <= n else "..." + text[-n:]
+
+
+def show_ai_log():
+    if not S.ai_log:
+        return
+    with st.expander("🧠 Last AI output (full text)"):
+        for c in S.ai_log:
+            st.markdown(f"**{c['label']}**")
+            if c["thinking"]:
+                st.caption("Thinking:")
+                st.code(c["thinking"], language=None, wrap_lines=True)
+            st.caption("Answer:")
+            st.code(c["content"] or "(nothing)", language="json", wrap_lines=True)
 
 
 @st.cache_data(ttl=30, show_spinner=False)
@@ -199,9 +276,9 @@ def page_key(exam, syllabus):
         capture("key_pages", exam.scans, "answer_key")
         if S.key_pages and st.button("🤖 Read key with AI", type="primary", disabled=bool(ollama_problem())):
             draft = None
-            with st.spinner("The AI is reading the answer key... this can take 10 seconds to 2 minutes."):
+            with st.spinner("The AI is reading the answer key... this can take 10 seconds to 2 minutes."), ai_watch():
                 try:
-                    draft = ai.read_answer_key(S.key_pages, syllabus)
+                    draft = ai.read_answer_key(S.key_pages, syllabus, think=S.read_think)
                 except Exception as e:
                     st.error(f"The AI could not read the key: {e}")
             if draft:
@@ -330,9 +407,10 @@ def check_paper(no, key):
     with st.status("Checking the paper...", expanded=True) as status:
         try:
             st.write("The AI is reading the answers (10 seconds to 2 minutes)...")
-            read = ai.read_student_paper(S.stu_pages, key)
-            st.write("Checking the answers against the key...")
-            results, _ = grading.grade(key, read["answers"])
+            with ai_watch():
+                read = ai.read_student_paper(S.stu_pages, key, think=S.read_think)
+                st.write("Checking the answers against the key...")
+                results, _ = grading.grade(key, read["answers"])
         except Exception as e:
             status.update(label="Could not check this paper", state="error")
             st.error(f"The AI could not read the paper: {e}. Try scanning it again.")
@@ -417,7 +495,7 @@ def show_result(exam, key):
         c1, c2, c3 = st.columns(3)
         if c1.button("🔁 Re-check edited items"):
             stu["name"], stu["section"] = name, section
-            with st.spinner("Checking the edited items..."):
+            with st.spinner("Checking the edited items..."), ai_watch():
                 changed = apply_edits(key, edited)
             S.stu_ver += 1
             flash("info", f"Re-checked item(s) {', '.join(map(str, changed))}." if changed
@@ -427,7 +505,7 @@ def show_result(exam, key):
             if not name.strip():
                 st.error("Type the student's name first.")
             else:
-                with st.spinner("Saving..."):
+                with st.spinner("Saving..."), ai_watch():
                     apply_edits(key, edited)
                     score = sum(1 for r in stu["results"] if r["correct"])
                     exam.save_student(stu["no"], name.strip(), section.strip(), stu["results"], score, stu["pages"])
@@ -479,7 +557,8 @@ def page_analysis(exam, key, syllabus):
     if st.button("📊 Conduct item analysis", type="primary") or S.pop("run_analysis", False):
         with st.status("Running the item analysis...", expanded=True) as status:
             try:
-                _, _, ai_error = run_item_analysis(exam, key, syllabus, progress=st.write)
+                with ai_watch():
+                    _, _, ai_error = run_item_analysis(exam, key, syllabus, progress=st.write)
             except Exception as e:
                 status.update(label="Item analysis failed", state="error")
                 st.error(f"Item analysis failed: {e}")
@@ -574,6 +653,12 @@ with st.sidebar:
         ollama_problem.clear()
         scanner_name.clear()
         st.rerun()
+    st.divider()
+    st.toggle("Show AI live output", key="live_view",
+              help="Shows what the AI writes while it works, so you can follow it even when it is slow.")
+    st.toggle("Let the AI think step by step when reading", key="read_think",
+              help="The AI reasons before reading the key or a paper. You can watch its reasoning in the "
+                   "live output. Slower; may help with messy handwriting. The item analysis always thinks.")
 
 show_flash()
 syllabus = load_syllabus()
@@ -596,3 +681,5 @@ else:
         page_check(exam, exam.key)
     else:
         page_analysis(exam, exam.key, syllabus)
+    if S.live_view:
+        show_ai_log()

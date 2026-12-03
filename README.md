@@ -33,6 +33,10 @@ The page only works on this computer and does not need the internet.
 
 The sidebar shows whether the AI and the scanner are ready. If not, fix it and click **Check again**.
 
+Two switches at the bottom of the sidebar:
+- **Show AI live output**: while the AI works, a box shows what it is writing (its reasoning and its answer), with seconds and word count, so you can follow it even on a slow PC. The full text stays in **Last AI output** at the bottom of the page.
+- **Let the AI think step by step when reading**: the AI reasons before reading the key or a paper, and you can watch that reasoning in the live output. It is slower, but may help with messy handwriting. The item analysis always thinks; turn that off with `ANALYSIS_THINK` in `config.py`.
+
 1. **Home**: create a new exam, or open a saved one. The list shows how many papers each exam has.
 2. **Answer key**: put the key face down on the glass and click **Scan page** (or upload a photo/scan).
    Add more pages with **Scan another page**, then click **Read key with AI**.

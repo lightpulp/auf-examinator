@@ -1,8 +1,10 @@
 """Everything that talks to Ollama: reading scans, checking answers, item analysis."""
+import contextlib
 import json
 import os
 import re
 import tempfile
+import threading
 
 import ollama
 from PIL import Image
@@ -38,7 +40,44 @@ def _prepare_image(path):
     return out
 
 
-def _chat(prompt, images=None, schema=None, think=False):
+# ---------------------------------------------------------------- live output
+# The UI can watch what the model writes while it works (see ui.py, "Show AI live output").
+# While `with live_output(handler):` is active in a thread, handler(event, text) is called with
+# event "start" (text = what the AI is about to do), "thinking" (its reasoning) or "content" (its answer).
+
+_live = threading.local()
+
+
+@contextlib.contextmanager
+def live_output(handler):
+    old = getattr(_live, "handler", None)
+    _live.handler = handler
+    try:
+        yield
+    finally:
+        _live.handler = old
+
+
+def _emit(event, text):
+    handler = getattr(_live, "handler", None)
+    if handler:
+        handler(event, text)
+
+
+def _stream(**kwargs):
+    """Run one chat request, passing each piece of text to the live handler. Returns the full answer."""
+    parts = []
+    for chunk in client.chat(stream=True, **kwargs):
+        msg = chunk["message"]
+        if msg.get("thinking"):
+            _emit("thinking", msg["thinking"])
+        if msg.get("content"):
+            parts.append(msg["content"])
+            _emit("content", msg["content"])
+    return "".join(parts)
+
+
+def _chat(prompt, images=None, schema=None, think=False, label="Working"):
     message = {"role": "user", "content": prompt}
     temp_files = []
     if images:
@@ -52,19 +91,20 @@ def _chat(prompt, images=None, schema=None, think=False):
     )
     if schema:
         kwargs["format"] = schema
+    _emit("start", label)
     try:
         try:
-            resp = client.chat(think=think, **kwargs)
+            text = _stream(think=think, **kwargs)
         except (TypeError, ollama.ResponseError):
             # Older ollama library, or a model build without a thinking switch.
-            resp = client.chat(**kwargs)
+            _emit("start", label + " (retrying without thinking)")
+            text = _stream(**kwargs)
     finally:
         for f in temp_files:
             try:
                 os.remove(f)
             except OSError:
                 pass
-    text = resp["message"]["content"]
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
     if not schema:
         return text
@@ -75,6 +115,10 @@ def _chat(prompt, images=None, schema=None, think=False):
         if match:
             return json.loads(match.group(0))
         raise
+
+
+def _think(think):
+    return config.READ_THINK if think is None else think
 
 
 def _topic_names(syllabus):
@@ -107,7 +151,7 @@ KEY_SCHEMA = {
 }
 
 
-def read_answer_key(image_paths, syllabus):
+def read_answer_key(image_paths, syllabus, think=None):
     topics = _topic_names(syllabus)
     prompt = f"""You are reading a scanned ANSWER KEY for a {syllabus['course']} exam.
 
@@ -123,7 +167,7 @@ from this list:
 {json.dumps(topics, indent=2)}
 
 Return the exam title if you can see one."""
-    data = _chat(prompt, image_paths, KEY_SCHEMA)
+    data = _chat(prompt, image_paths, KEY_SCHEMA, _think(think), "Reading the answer key")
     for it in data["items"]:
         if it["type"] == "multiple_choice":
             it["answer"] = it["answer"].strip().lower()[:1]
@@ -163,7 +207,7 @@ STUDENT_SCHEMA = {
 }
 
 
-def read_student_paper(image_paths, key):
+def read_student_paper(image_paths, key, think=None):
     item_lines = "\n".join(
         f"- Item {it['item']}: {'multiple choice (a-d)' if it['type'] == 'multiple_choice' else 'identification (written words)'}"
         for it in key["items"]
@@ -182,7 +226,7 @@ For EACH item, report the student's FINAL answer exactly as they gave it:
 - Do NOT solve the problems yourself. Report only what the student wrote.
 
 Also read the student's name and section from the top of the paper ("" if not written)."""
-    data = _chat(prompt, image_paths, STUDENT_SCHEMA)
+    data = _chat(prompt, image_paths, STUDENT_SCHEMA, _think(think), "Reading the student's answers")
     answers = {a["item"]: {"answer": a["answer"].strip(), "unclear": a["unclear"]} for a in data["answers"]}
     return {"name": data["name"].strip(), "section": data["section"].strip(), "answers": answers}
 
@@ -223,7 +267,7 @@ Give a short reason (under 15 words) for each item.
 
 Items to check:
 {json.dumps(cases, indent=2)}"""
-    data = _chat(prompt, schema=JUDGE_SCHEMA)
+    data = _chat(prompt, schema=JUDGE_SCHEMA, label=f"Checking {len(cases)} answer(s) the rules could not decide")
     return {r["item"]: r for r in data["results"]}
 
 
@@ -294,4 +338,4 @@ Write:
 3. "topics": for each syllabus topic tested, one sentence on mastery.
 4. "recommendations": 3-5 concrete teaching actions, naming the topics to reteach first.
 Keep the language simple and practical for a teacher."""
-    return _chat(prompt, schema=ANALYSIS_SCHEMA, think=config.ANALYSIS_THINK)
+    return _chat(prompt, schema=ANALYSIS_SCHEMA, think=config.ANALYSIS_THINK, label="Writing the item analysis")

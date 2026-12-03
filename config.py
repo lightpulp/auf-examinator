@@ -8,6 +8,9 @@ OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://localhost:11434")
 
 # Let the model "think" before writing the item analysis (slower, better reasoning).
 ANALYSIS_THINK = True
+# Let the model "think" before reading the answer key / a student's paper. Much slower; may help
+# with messy handwriting. Can also be switched on in the UI's sidebar.
+READ_THINK = False
 
 # Scanner
 # Use the scanner whose name contains this text. Windows may also list old printers/scanners,
