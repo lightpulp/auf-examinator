@@ -1,0 +1,12 @@
+# Streamlit settings for the AI Exam Checker. Everything stays on this computer.
+[server]
+address = "localhost"          # only this PC can open the app
+port = 8501
+showEmailPrompt = false        # don't stop at a terminal prompt on first run
+
+[browser]
+gatherUsageStats = false       # no usage data sent to Streamlit
+serverAddress = "localhost"
+
+[client]
+toolbarMode = "minimal"

@@ -1,0 +1,6 @@
+ollama>=0.5.0
+pillow
+rapidfuzz
+fpdf2>=2.7.6
+streamlit>=1.50
+pywin32; sys_platform == "win32"

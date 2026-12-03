@@ -1,0 +1,23 @@
+{
+  "course": "Grade 7 Mathematics",
+  "quarter": "Quarter 1",
+  "units": [
+    {
+      "unit": "Unit 1: Ratios and Proportions",
+      "topics": [
+        "Ratios and equivalent ratios",
+        "Rates and unit rates",
+        "Proportional relationships and the constant of proportionality",
+        "Scale drawings and maps"
+      ]
+    },
+    {
+      "unit": "Unit 2: Percents",
+      "topics": [
+        "Discounts and sale prices",
+        "Tax and tips",
+        "Percent increase and decrease"
+      ]
+    }
+  ]
+}
